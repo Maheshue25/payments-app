@@ -2,7 +2,7 @@ replicaCount: 1
 
 image:
   repository: 987078319553.dkr.ecr.us-east-1.amazonaws.com/payments-worker
-  tag: "bc6ede7"
+  tag: "fix-db-import-af3f14d"
   pullPolicy: IfNotPresent
 
 env:
