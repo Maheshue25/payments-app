@@ -2,7 +2,7 @@ replicaCount: 1
 
 image:
   repository: 987078319553.dkr.ecr.us-east-1.amazonaws.com/payments-worker
-  tag: "fix-models-import-f222ecf"
+  tag: "fix-models-v2-5f222a0"
   pullPolicy: IfNotPresent
 
 env:
