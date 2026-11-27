@@ -3,7 +3,7 @@ replicaCount: 3
 image:
   repository: 987078319553.dkr.ecr.us-east-1.amazonaws.com/payments-backend
   pullPolicy: IfNotPresent
-  tag: "bc6ede7"
+  tag: "fix-cors-a5ea2c9"
 
 env:
   databaseUrl: "postgresql://postgres:postgres@payments-db.payments.svc.cluster.local:5432/finance_db"
