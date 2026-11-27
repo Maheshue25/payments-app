@@ -2,7 +2,7 @@ replicaCount: 1
 
 image:
   repository: 987078319553.dkr.ecr.us-east-1.amazonaws.com/payments-worker
-  tag: "fix-psycopg-42a2990"
+  tag: "fix-models-import-f222ecf"
   pullPolicy: IfNotPresent
 
 env:
