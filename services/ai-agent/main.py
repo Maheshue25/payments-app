@@ -1,25 +1,28 @@
-# Language: Python (services/ai-agent/main.py)
 import os
-import uuid
 import time
-from typing import Optional
-from fastapi import FastAPI, APIRouter, HTTPException, Response
+import uuid
+from typing import Any, Optional
+
+from fastapi import APIRouter, FastAPI, HTTPException, Response
+from langchain_aws import ChatBedrock
+from langchain_core.messages import (
+    AIMessage,
+    BaseMessage,
+    HumanMessage,
+    SystemMessage,
+    ToolMessage,
+)
+from langchain_core.tools import tool
+from prometheus_client import CONTENT_TYPE_LATEST, Counter, Histogram, generate_latest
 from pydantic import BaseModel, Field
 from sqlalchemy import create_engine, text
 from sqlalchemy.orm import sessionmaker
-from prometheus_client import Counter, Histogram, generate_latest, CONTENT_TYPE_LATEST
-
-# LangChain Bedrock integration
-from langchain_aws import ChatBedrock
-from langchain.agents import AgentExecutor, create_tool_calling_agent
-from langchain_core.prompts import ChatPromptTemplate
-from langchain_core.tools import tool
 
 app = FastAPI(
     title="Finance Support AI Agent API",
     version="1.0.0",
     docs_url="/agent/docs",
-    openapi_url="/agent/openapi.json"
+    openapi_url="/agent/openapi.json",
 )
 
 # Mount all routes under /agent to match AWS ALB Ingress prefix routing
@@ -29,25 +32,25 @@ agent_router = APIRouter(prefix="/agent")
 AGENT_REQUEST_COUNT = Counter(
     "ai_agent_requests_total",
     "Total queries handled by the support AI agent",
-    ["status"]
+    ["status"],
 )
 
 AGENT_INFERENCE_LATENCY = Histogram(
     "ai_agent_inference_duration_seconds",
     "Time spent in LLM inference and tool execution",
-    buckets=[0.1, 0.5, 1.0, 2.0, 5.0, 10.0, 30.0]
+    buckets=[0.1, 0.5, 1.0, 2.0, 5.0, 10.0, 30.0],
 )
 
 AGENT_TOOL_CALL_COUNT = Counter(
     "ai_agent_tool_calls_total",
     "Total database diagnostic tool calls",
-    ["tool_name", "status"]
+    ["tool_name", "status"],
 )
 
 # ----------------- Database Setup -----------------
 DATABASE_URL = os.getenv(
     "SQLALCHEMY_DATABASE_URL",
-    "postgresql://postgres:postgres@db:5432/finance_db"
+    "postgresql://postgres:postgres@db:5432/finance_db",
 )
 engine = create_engine(DATABASE_URL, pool_pre_ping=True)
 SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
@@ -77,6 +80,7 @@ def get_transaction_details(transaction_id: str) -> str:
     finally:
         db.close()
 
+
 @tool
 def analyze_account_failures(user_id: str) -> str:
     """Analyzes recent failed or pending transactions for a customer account ID."""
@@ -102,43 +106,105 @@ def analyze_account_failures(user_id: str) -> str:
     finally:
         db.close()
 
+
 tools = [get_transaction_details, analyze_account_failures]
+tools_by_name = {t.name: t for t in tools}
 
 # ----------------- LLM Setup -----------------
 AWS_REGION = os.getenv("AWS_REGION", "us-east-1")
-llm = ChatBedrock(
-    model_id="anthropic.claude-3-5-sonnet-20240620-v1:0",
-    region_name=AWS_REGION,
-    model_kwargs={"temperature": 0.0, "max_tokens": 1024}
+BEDROCK_MODEL_ID = os.getenv(
+    "BEDROCK_MODEL_ID",
+    "anthropic.claude-3-5-sonnet-20240620-v1:0",
+)
+MAX_TOOL_ITERATIONS = int(os.getenv("MAX_TOOL_ITERATIONS", "5"))
+
+SYSTEM_PROMPT = (
+    "You are an internal Tier-2 Customer Support and DevOps AI Assistant for the Payments Platform. "
+    "Diagnose transaction anomalies, inspect database records, and summarize root causes for human support agents. "
+    "Base your responses strictly on the output of your tools."
 )
 
-prompt = ChatPromptTemplate.from_messages([
-    (
-        "system",
-        "You are an internal Tier-2 Customer Support and DevOps AI Assistant for the Payments Platform. "
-        "Diagnose transaction anomalies, inspect database records, and summarize root causes for human support agents. "
-        "Base your responses strictly on the output of your tools."
-    ),
-    ("human", "{input}"),
-    ("placeholder", "{agent_scratchpad}"),
-])
+llm = ChatBedrock(
+    model_id=BEDROCK_MODEL_ID,
+    region_name=AWS_REGION,
+    model_kwargs={"temperature": 0.0, "max_tokens": 1024},
+)
+llm_with_tools = llm.bind_tools(tools)
 
-agent = create_tool_calling_agent(llm, tools, prompt)
-agent_executor = AgentExecutor(agent=agent, tools=tools, verbose=True)
+
+def run_agent_loop(user_query: str) -> str:
+    messages: list[BaseMessage] = [
+        SystemMessage(content=SYSTEM_PROMPT),
+        HumanMessage(content=user_query),
+    ]
+
+    for _ in range(MAX_TOOL_ITERATIONS):
+        ai_msg: AIMessage = llm_with_tools.invoke(messages)
+        messages.append(ai_msg)
+
+        if not ai_msg.tool_calls:
+            if isinstance(ai_msg.content, str):
+                return ai_msg.content
+            if isinstance(ai_msg.content, list):
+                text_parts = [
+                    block.get("text", "") if isinstance(block, dict) else str(block)
+                    for block in ai_msg.content
+                ]
+                return "".join(text_parts).strip()
+            return str(ai_msg.content)
+
+        for call in ai_msg.tool_calls:
+            tool_name = call.get("name", "")
+            tool_args = call.get("args") or {}
+            tool_call_id = call.get("id") or str(uuid.uuid4())
+            selected_tool = tools_by_name.get(tool_name)
+
+            if selected_tool is None:
+                AGENT_TOOL_CALL_COUNT.labels(tool_name=tool_name or "unknown", status="error").inc()
+                messages.append(
+                    ToolMessage(
+                        content=f"Error: Tool '{tool_name}' is not available.",
+                        tool_call_id=tool_call_id,
+                    )
+                )
+                continue
+
+            try:
+                tool_output: Any = selected_tool.invoke(tool_args)
+                messages.append(
+                    ToolMessage(
+                        content=str(tool_output),
+                        tool_call_id=tool_call_id,
+                    )
+                )
+            except Exception as err:
+                AGENT_TOOL_CALL_COUNT.labels(tool_name=tool_name, status="error").inc()
+                messages.append(
+                    ToolMessage(
+                        content=f"Tool execution failed: {str(err)}",
+                        tool_call_id=tool_call_id,
+                    )
+                )
+
+    raise RuntimeError(f"Agent exceeded maximum tool iterations ({MAX_TOOL_ITERATIONS})")
+
 
 # ----------------- Schemas & Routes -----------------
 class SupportQuery(BaseModel):
     query: str = Field(..., description="The support query or transaction check to analyze")
     session_id: Optional[str] = Field(default=None, description="Optional support session identifier")
 
+
 class SupportResponse(BaseModel):
     response: str
     session_id: str
     latency_ms: float
 
+
 @agent_router.get("/healthz")
 def healthz():
     return {"status": "healthy", "service": "support-ai-agent"}
+
 
 @agent_router.get("/ready")
 def ready():
@@ -149,29 +215,32 @@ def ready():
     except Exception as e:
         raise HTTPException(status_code=503, detail=f"Database not ready: {str(e)}")
 
+
 @agent_router.post("/chat", response_model=SupportResponse)
 def handle_support_query(payload: SupportQuery):
     session_id = payload.session_id or str(uuid.uuid4())
     start_time = time.time()
     try:
         with AGENT_INFERENCE_LATENCY.time():
-            result = agent_executor.invoke({"input": payload.query})
-        
+            output_text = run_agent_loop(payload.query)
+
         AGENT_REQUEST_COUNT.labels(status="success").inc()
         duration_ms = round((time.time() - start_time) * 1000, 2)
         return SupportResponse(
-            response=result["output"],
+            response=output_text,
             session_id=session_id,
-            latency_ms=duration_ms
+            latency_ms=duration_ms,
         )
     except Exception as e:
         AGENT_REQUEST_COUNT.labels(status="error").inc()
         raise HTTPException(status_code=500, detail=f"Agent inference failed: {str(e)}")
 
+
 @agent_router.get("/metrics")
 def get_metrics():
     """Exposes Prometheus AgentOps scrape target at /agent/metrics."""
     return Response(content=generate_latest(), media_type=CONTENT_TYPE_LATEST)
+
 
 # Register router with FastAPI
 app.include_router(agent_router)

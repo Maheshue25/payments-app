@@ -1,7 +1,18 @@
 replicaCount: 1
+
 image:
   repository: 987078319553.dkr.ecr.us-east-1.amazonaws.com/payments-worker
-  tag: "latest"
+  tag: "bc6ede7"
   pullPolicy: IfNotPresent
+
 env:
   databaseSecretName: payments-db-secret
+  AWS_REGION: "us-east-1"
+
+resources:
+  requests:
+    cpu: 100m
+    memory: 128Mi
+  limits:
+    cpu: 500m
+    memory: 512Mi

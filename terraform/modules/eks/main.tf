@@ -216,7 +216,8 @@ resource "helm_release" "aws_load_balancer_controller" {
 
   depends_on = [
     module.eks,
-    aws_iam_role_policy_attachment.aws_lb_controller_attach
+    module.eks.eks_managed_node_groups,
+    aws_iam_role_policy_attachment.external_dns_attach
   ]
 }
 
@@ -313,6 +314,7 @@ resource "helm_release" "external_dns" {
 
   depends_on = [
     module.eks,
-    aws_iam_role_policy_attachment.external_dns_attach
+    module.eks.eks_managed_node_groups,
+    aws_iam_role_policy_attachment.aws_lb_controller_attach
   ]
 }

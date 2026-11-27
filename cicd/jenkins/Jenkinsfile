@@ -3,7 +3,7 @@ pipeline {
 
     environment {
         AWS_REGION     = 'us-east-1'
-        AWS_ACCOUNT_ID = '123456789012'
+        AWS_ACCOUNT_ID = '987078319553'
         ECR_REGISTRY   = "${AWS_ACCOUNT_ID}.dkr.ecr.${AWS_REGION}.amazonaws.com"
         IMAGE_TAG      = "${BUILD_NUMBER}"
         SCAN_SEVERITY  = 'HIGH,CRITICAL'
@@ -87,29 +87,47 @@ pipeline {
 
         stage('Update GitOps Image Tags') {
             steps {
-                sh """
-                    echo "===> Updating Helm charts with image tag: ${IMAGE_TAG}..."
-                    git config user.name "jenkins-bot"
-                    git config user.email "jenkins-bot@payments.internal"
+        sh """
+            set -e
+            echo "===> Updating Helm charts with image tag: ${IMAGE_TAG}..."
+            git config user.name "jenkins-bot"
+            git config user.email "jenkins-bot@payments.internal"
 
-                    sed -i "s|tag:.*|tag: \\"${IMAGE_TAG}\\"|g" helm/payments-backend/values.yaml
-                    sed -i "s|tag:.*|tag: \\"${IMAGE_TAG}\\"|g" helm/payments-frontend/values.yaml
-                    sed -i "s|tag:.*|tag: \\"${IMAGE_TAG}\\"|g" helm/support-ai-agent/values.yaml
+            python3 - <<'PY'
+from pathlib import Path
+import re
 
-                    git add helm/payments-backend/values.yaml helm/payments-frontend/values.yaml helm/support-ai-agent/values.yaml
-                    git diff-index --quiet HEAD || git commit -m "chore(ci): update image tags to build ${IMAGE_TAG} [skip ci]"
-                    git push origin main
-                """
-            }
-        }
-    }
+tag = "${IMAGE_TAG}"
+files = [
+    "helm/payments-backend/values.yaml",
+    "helm/payments-frontend/values.yaml",
+    "helm/support-ai-agent/values.yaml",
+    "helm/payments-worker/values.yaml",
+]
 
-    post {
-        failure {
-            echo "Pipeline failed quality gates or security scans."
-        }
-        success {
-            echo "CI pipeline completed successfully. ArgoCD will synchronize new image tags."
-        }
+for f in files:
+    p = Path(f)
+    if not p.exists():
+        continue
+    text = p.read_text()
+    new_text, count = re.subn(
+        r'(?m)^(\\s*tag:\\s*)["\']?[^"\'\\s#]+["\']?',
+        rf'\\1"{tag}"',
+        text,
+        count=1,
+    )
+    if count == 0:
+        raise SystemExit(f"Could not find tag field in {f}")
+    p.write_text(new_text)
+PY
+
+            git add helm/
+            if ! git diff --cached --quiet; then
+                git commit -m "chore(ci): update image tags to build ${IMAGE_TAG} [skip ci]"
+                git push origin HEAD:main
+            else
+                echo "No Helm tag changes to commit."
+            fi
+        """
     }
 }
