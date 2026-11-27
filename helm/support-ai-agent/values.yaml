@@ -3,7 +3,7 @@ replicaCount: 2
 image:
   repository: 987078319553.dkr.ecr.us-east-1.amazonaws.com/support-ai-agent
   pullPolicy: IfNotPresent
-  tag: "bc6ede7"
+  tag: "fix-agent-aa42b25"
 
 serviceAccount:
   create: true
